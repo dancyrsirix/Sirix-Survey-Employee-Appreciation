@@ -554,7 +554,7 @@ test('operations survey gets the operator-specific statements; an untouched gene
   seed.restoreDefaultQuestions('ops');
 });
 
-test('a restricted admin account sees averages only, never who evaluated whom, and cannot change anything', async () => {
+test('a second admin account has every option except who evaluated whom', async () => {
   // Owner creates the account; the owner username is refused; hashes never leave the server.
   let r = await http('POST', '/api/admin/managers', { username: 'admin', password: 'manager-pass-1' });
   assert.equal(r.status, 400);
@@ -583,7 +583,8 @@ test('a restricted admin account sees averages only, never who evaluated whom, a
   assert.equal(r.status, 200);
   assert.equal(r.json.role, 'manager');
   assert.ok(r.json.employees.length > 0);
-  for (const e of r.json.employees) { assert.equal(e.code, undefined); assert.equal(e.started, undefined); assert.equal(e.evaluated, undefined); assert.ok(e.name); }
+  for (const e of r.json.employees) { assert.equal(e.code, undefined); assert.equal(typeof e.started, 'boolean'); assert.equal(e.evaluated, undefined); assert.ok(e.name); }
+  assert.ok(r.json.groups.length === 2, 'both surveys are listed');
   const own = await http('GET', '/api/admin/overview');
   assert.ok(own.json.employees.every(e => e.code));
   r = await http('GET', '/api/admin/results/staff', null, { cookie: jon });
@@ -596,21 +597,36 @@ test('a restricted admin account sees averages only, never who evaluated whom, a
   assert.equal((await http('GET', '/api/admin/results/staff.csv', null, { cookie: jon })).status, 200);
   assert.equal((await http('GET', '/api/admin/reports/staff', null, { cookie: jon })).status, 200);
 
-  // Everything that names evaluators, exposes codes or changes data is refused.
+  // Only what names evaluators or exposes codes is refused, plus managing the admin accounts.
   const refused = [
     ['GET', '/api/admin/activity'], ['GET', '/api/admin/evaluations/staff.csv'], ['GET', '/api/admin/links.csv'],
-    ['PUT', '/api/admin/employees/00000000-0000-0000-0000-000000000000', { names_consent: true }], ['DELETE', '/api/admin/employees/00000000-0000-0000-0000-000000000000'],
-    ['POST', '/api/admin/employees', { name: 'X', department: 'Y' }], ['POST', '/api/admin/employees/import', { csv: '' }],
-    ['PUT', '/api/admin/groups/staff', { status: 'closed' }], ['PUT', '/api/admin/settings', { minResponses: 1 }],
-    ['POST', '/api/admin/demo', { what: 'all' }], ['POST', '/api/admin/reset', { what: 'all' }], ['GET', '/api/admin/mail'],
-    ['POST', '/api/admin/mail/send', { kind: 'invite', filter: 'all' }], ['POST', '/api/admin/restart'],
     ['GET', '/api/admin/managers'], ['POST', '/api/admin/managers', { username: 'eve', password: 'eve-pass-123' }], ['DELETE', '/api/admin/managers/jon'],
   ];
   for (const [method, p, body] of refused) {
     r = await http(method, p, body, { cookie: jon });
     assert.equal(r.status, 403, method + ' ' + p);
   }
-  assert.equal(db.getSetting('min_responses', '3'), '3');
+  // Every other admin option works: settings, surveys, employees (without ever seeing a code), email, reports.
+  r = await http('PUT', '/api/admin/settings', { minResponses: 4 }, { cookie: jon });
+  assert.equal(r.status, 200); assert.equal(db.getSetting('min_responses'), '4');
+  await http('PUT', '/api/admin/settings', { minResponses: 3 }, { cookie: jon });
+  r = await http('PUT', '/api/admin/groups/ops', { status: 'closed' }, { cookie: jon });
+  assert.equal(r.status, 200); assert.equal(db.getGroup('ops').status, 'closed');
+  await http('PUT', '/api/admin/groups/ops', { status: 'open' }, { cookie: jon });
+  r = await http('POST', '/api/admin/employees', { name: 'Added By Jon', department: 'Sales', groups: ['staff'] }, { cookie: jon });
+  assert.equal(r.status, 200); assert.equal(r.json.code, undefined); assert.ok(r.json.id);
+  const addedId = r.json.id;
+  assert.ok(db.getEmployee(addedId).code, 'the code exists, it is just not sent');
+  r = await http('PUT', `/api/admin/employees/${addedId}`, { role: 'Rep', names_consent: true }, { cookie: jon });
+  assert.equal(r.status, 200); assert.equal(r.json.code, undefined); assert.equal(r.json.role, 'Rep');
+  assert.equal(db.getEmployee(addedId).names_consent, 0, 'a second admin cannot change attribution consent');
+  r = await http('POST', `/api/admin/employees/${addedId}/regenerate`, null, { cookie: jon });
+  assert.equal(r.status, 200); assert.equal(r.json.code, undefined);
+  assert.equal((await http('DELETE', `/api/admin/employees/${addedId}`, null, { cookie: jon })).status, 200);
+  assert.equal((await http('GET', '/api/admin/mail', null, { cookie: jon })).status, 200);
+  assert.equal((await http('GET', '/api/admin/mail/preview/invite', null, { cookie: jon })).status, 200);
+  assert.equal((await http('GET', '/api/admin/reports/ops', null, { cookie: jon })).status, 200);
+  assert.equal((await http('GET', '/api/admin/results/ops', null, { cookie: jon })).json.people.every(p => p.evaluations === undefined), true);
 
   // The manager changes their own password; the owner password is untouched.
   r = await http('POST', '/api/admin/password', { current: 'wrong', password: 'manager-pass-2' }, { cookie: jon });
