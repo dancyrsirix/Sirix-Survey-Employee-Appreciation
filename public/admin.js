@@ -1,7 +1,7 @@
 (function () {
   const app = document.getElementById('app');
   let ov = null;           // overview data
-  let role = 'owner';      // 'owner' sees everything; 'manager' (second admin account) has every option except who evaluated whom
+  let role = 'owner';      // 'owner' sees everything; 'manager' (restricted account) sees averages only
   const isOwner = () => role === 'owner';
   let tab = 'results';
   let resultsGroup = null; // selected group id
@@ -131,7 +131,9 @@
 
   // ---------- layout ----------
   function render() {
-    const tabs = [['results', 'Results'], ['ranking', 'Ranking'], ['reports', 'Individual reports'], ['employees', isOwner() ? 'Employees & links' : 'Employees'], ['email', 'Email'], ['questions', 'Surveys & questions'], ['settings', 'Settings & demo data']];
+    const tabs = isOwner()
+      ? [['results', 'Results'], ['ranking', 'Ranking'], ['reports', 'Individual reports'], ['employees', 'Employees & links'], ['email', 'Email'], ['questions', 'Surveys & questions'], ['settings', 'Settings & demo data']]
+      : [['results', 'Results'], ['reports', 'Individual reports'], ['employees', 'Employees'], ['settings', 'Settings']];
     if (!tabs.some(([id]) => id === tab)) tab = 'results';
     stopMailPoll();
     app.replaceChildren(
@@ -288,13 +290,23 @@
   function renderEmployees() {
     const groupName = id => (ov.groups.find(g => g.id === id) || {}).name || id;
     const groupShort = id => id === 'staff' ? 'Staff' : id === 'ops' ? 'Operations' : id;
+    if (!isOwner()) {
+      return setTab(h('div', { class: 'card' }, h('h2', null, `Employees (${ov.employees.length})`),
+        h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Department'), h('th', null, 'Surveys'), h('th', null, 'Emailed'))),
+          h('tbody', null, ov.employees.map(e => h('tr', null,
+            h('td', null, h('b', null, e.name), h('div', { class: 'small muted' }, [e.role, e.email].filter(Boolean).join(' · '))),
+            h('td', null, e.department),
+            h('td', null, e.groups.map(g => h('span', { class: 'pill todo', style: 'margin-right:4px', title: groupName(g) }, groupShort(g))), e.question_set ? h('div', { class: 'small muted' }, groupShort(e.question_set) + ' statements') : null),
+            h('td', null, e.inviteSentAt ? h('span', { class: 'pill done' }, 'link sent') : h('span', { class: 'pill hidden' }, e.email ? 'not sent' : 'no email'), e.reportSentAt ? [' ', h('span', { class: 'pill released' }, 'report sent')] : null))))))));
+    }
     const rows = ov.employees.map(e => h('tr', null,
       h('td', null, h('b', null, e.name), h('div', { class: 'small muted' }, [e.role, e.email].filter(Boolean).join(' · '))),
       h('td', null, e.department),
       h('td', null, e.groups.map(g => h('span', { class: 'pill todo', style: 'margin-right:4px', title: groupName(g) }, groupShort(g))), e.question_set ? h('div', { class: 'small muted', title: 'Evaluated with the statements of ' + groupName(e.question_set) + ' in every survey' }, groupShort(e.question_set) + ' statements') : null),
-      h('td', null, h('span', { class: 'pill ' + (e.started ? 'done' : 'hidden') }, e.started ? (isOwner() ? `${e.evaluated} evaluated` : 'started') : 'not yet')),
+      h('td', null, h('span', { class: 'pill ' + (e.started ? 'done' : 'hidden') }, e.started ? `${e.evaluated} evaluated` : 'not yet')),
       h('td', null, e.inviteSentAt ? h('span', { class: 'pill done', title: 'Personal link emailed ' + fmtDate(e.inviteSentAt) }, 'link sent') : h('span', { class: 'pill hidden' }, e.email ? 'not sent' : 'no email'), e.reportSentAt ? [' ', h('span', { class: 'pill released', title: 'Report notice emailed ' + fmtDate(e.reportSentAt) }, 'report sent')] : null),
-      !isOwner() ? null : h('td', null, h('code', null, e.code), ' ', h('button', { class: 'link small', onclick: () => { navigator.clipboard.writeText(`${ov.baseUrl}/s/${e.code.replace('-', '')}`); toast('Link copied'); } }, 'copy link')),
+      h('td', null, h('code', null, e.code), ' ', h('button', { class: 'link small', onclick: () => { navigator.clipboard.writeText(`${ov.baseUrl}/s/${e.code.replace('-', '')}`); toast('Link copied'); } }, 'copy link')),
       h('td', null, h('div', { class: 'row', style: 'gap:6px' },
         e.email ? h('button', { class: 'secondary small', style: 'padding:4px 8px', title: 'Email the personal link to this person', onclick: async () => { if (!confirm(`Email the personal link to ${e.name} (${e.email})?`)) return; try { await api('POST', '/api/admin/mail/send', { kind: 'invite', filter: 'ids', ids: [e.id] }); toast('Sending to ' + e.email); setTimeout(async () => { await loadOverview(); if (tab === 'employees') render(); }, 2500); } catch (ex) { toast(ex.message, 'error'); } } }, 'Email link') : null,
         h('button', { class: 'secondary small', style: 'padding:4px 8px', onclick: () => editEmployee(e) }, 'Edit'),
@@ -307,12 +319,12 @@
     setTab(
       h('div', { class: 'card' },
         h('h2', null, 'Sharing the survey'),
-        h('p', null, isOwner() ? 'Every employee has a personal access code. Send each person their own link (or the general link plus their code). The code identifies the person: each evaluation is saved with its author, visible to the owner only, never to other employees.' : 'Every employee has a personal access code that the app emails to them. The code identifies the person, so the codes and links are only visible to the owner account; use the Email tab (or the "Email link" button) to send them.'),
-        isOwner() ? h('p', null, 'General link: ', h('code', null, ov.baseUrl + '/'), ' · Personal link format: ', h('code', null, ov.baseUrl + '/s/CODE')) : h('p', null, 'General link: ', h('code', null, ov.baseUrl + '/')),
-        h('div', { class: 'actions' }, h('button', { class: 'accent', onclick: () => { tab = 'email'; render(); } }, 'Email the personal links to everyone'), isOwner() ? h('a', { class: 'btn', href: '/api/admin/links.csv', style: 'text-decoration:none;background:#fff;color:#1a1a1a' }, 'Download all links (CSV)') : null, h('button', { class: 'secondary', onclick: () => editEmployee(null) }, 'Add one employee')),
+        h('p', null, 'Every employee has a personal access code. Send each person their own link (or the general link plus their code). The code identifies the person: each evaluation is saved with its author, visible to you only, never to other employees.'),
+        h('p', null, 'General link: ', h('code', null, ov.baseUrl + '/'), ' · Personal link format: ', h('code', null, ov.baseUrl + '/s/CODE')),
+        h('div', { class: 'actions' }, h('button', { class: 'accent', onclick: () => { tab = 'email'; render(); } }, 'Email the personal links to everyone'), h('a', { class: 'btn', href: '/api/admin/links.csv', style: 'text-decoration:none;background:#fff;color:#1a1a1a' }, 'Download all links (CSV)'), h('button', { class: 'secondary', onclick: () => editEmployee(null) }, 'Add one employee')),
       ),
       h('div', { class: 'card' }, h('h2', null, `Employees (${ov.employees.length})`), h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Department'), h('th', null, 'Surveys'), h('th', null, 'Participation'), h('th', null, 'Emailed'), isOwner() ? h('th', null, 'Code') : null, h('th', null, ''))),
+        h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Department'), h('th', null, 'Surveys'), h('th', null, 'Participation'), h('th', null, 'Emailed'), h('th', null, 'Code'), h('th', null, ''))),
         h('tbody', null, rows)))),
       h('div', { class: 'card' },
         h('h2', null, 'Import employees from a list'),
@@ -399,17 +411,17 @@
     const ready = r.people.filter(p => p.visible).length;
     const setStatus = async (status) => { try { await api('PUT', `/api/admin/groups/${g.id}`, { status }); toast('Survey updated'); await loadOverview(); resultsCache = {}; render(); } catch (ex) { toast(ex.message, 'error'); } };
     const statusCard = h('div', { class: 'card' },
-      h('h2', null, 'Sending reports to employees'),
+      h('h2', null, isOwner() ? 'Sending reports to employees' : 'Personal reports'),
       h('p', null, 'Each employee gets a personal report: their average per category next to the department and company averages, a "point fort", a priority to work on, and the constructive comments received. A report exists only for people with at least ', h('b', null, r.minResponses), ' evaluations.'),
       h('p', null, 'Current status of this survey: ', h('span', { class: 'pill ' + (g.status === 'released' ? 'released' : g.status === 'closed' ? 'closed' : 'todo') }, g.status), ' · ', h('b', null, ready), ` of ${r.people.length} people have enough evaluations for a report.`),
-      h('ol', { class: 'small' },
+      !isOwner() ? null : h('ol', { class: 'small' },
         h('li', null, 'When the evaluation period is over, close the survey (nobody can submit anymore). Review the comments below before releasing: they are shown to the person as written.'),
         h('li', null, h('b', null, 'Release the reports.'), ' Each employee then sees their own report (and nobody else’s) when they open their personal link, the same link they used to fill out the survey.'),
         h('li', null, 'Tell everyone the reports are available: the "Email" tab sends the notice to everyone who has a report. Or print the reports to PDF below and email them one by one.')),
       h('div', { class: 'actions' },
-        g.status === 'open' ? h('button', { class: 'secondary', onclick: () => { if (confirm('Close the survey? Employees will no longer be able to submit.')) setStatus('closed'); } }, 'Close the survey') : null,
-        g.status !== 'released' ? h('button', { class: 'accent', onclick: () => { if (confirm('Release the reports? Every employee with enough evaluations will be able to see their own report on their personal link.')) setStatus('released'); } }, 'Release reports to employees') : h('button', { class: 'secondary', onclick: () => setStatus('closed') }, 'Hide reports again'),
-        g.status === 'released' ? h('button', { onclick: () => { tab = 'email'; render(); } }, 'Email employees that their report is ready') : null,
+        isOwner() && g.status === 'open' ? h('button', { class: 'secondary', onclick: () => { if (confirm('Close the survey? Employees will no longer be able to submit.')) setStatus('closed'); } }, 'Close the survey') : null,
+        !isOwner() ? null : g.status !== 'released' ? h('button', { class: 'accent', onclick: () => { if (confirm('Release the reports? Every employee with enough evaluations will be able to see their own report on their personal link.')) setStatus('released'); } }, 'Release reports to employees') : h('button', { class: 'secondary', onclick: () => setStatus('closed') }, 'Hide reports again'),
+        isOwner() && g.status === 'released' ? h('button', { onclick: () => { tab = 'email'; render(); } }, 'Email employees that their report is ready') : null,
         h('a', { class: 'btn', href: `/admin/reports?group=${g.id}`, target: '_blank', style: 'text-decoration:none' }, 'Open all reports (print / PDF)'),
         isOwner() ? h('a', { class: 'btn', href: '/api/admin/links.csv', style: 'text-decoration:none;background:#fff;color:#1a1a1a' }, 'Download links CSV') : null));
     const controls = h('div', { class: 'row' },
@@ -443,14 +455,15 @@
     const passwordCard = h('div', { class: 'card' }, h('h2', null, isOwner() ? 'Change admin password' : 'Change password'),
       h('label', null, 'Current password'), cur, h('label', null, 'New password (at least 8 characters)'), nw,
       h('div', { class: 'actions' }, h('button', { onclick: async () => { try { await api('POST', '/api/admin/password', { current: cur.value, password: nw.value }); toast('Password changed'); cur.value = nw.value = ''; } catch (ex) { toast(ex.message, 'error'); } } }, 'Change password')));
+    if (!isOwner()) return setTab(passwordCard);
     setTab(
       h('div', { class: 'card' }, h('h2', null, 'Settings'),
         h('label', null, 'Organization name'), org,
         h('label', null, 'Minimum evaluations before a person\'s results are shown'), min,
-        h('p', { class: 'muted small' }, 'This protects evaluators from their colleagues. With a minimum of 3, no employee can work out who wrote a comment in their report by elimination. Lowering it to 1 means a person who was evaluated once could guess their evaluator.', isOwner() ? ' You always see every evaluation with its author, whatever the minimum.' : ''),
+        h('p', { class: 'muted small' }, 'This protects evaluators from their colleagues. With a minimum of 3, no employee can work out who wrote a comment in their report by elimination. Lowering it to 1 means a person who was evaluated once could guess their evaluator. You always see every evaluation with its author, whatever the minimum.'),
         h('div', { class: 'actions' }, h('button', { onclick: async () => { try { await api('PUT', '/api/admin/settings', { minResponses: min.value, orgName: org.value }); toast('Saved'); await loadOverview(); resultsCache = {}; } catch (ex) { toast(ex.message, 'error'); } } }, 'Save settings'))),
       passwordCard,
-      isOwner() ? managersCard() : null,
+      managersCard(),
       h('div', { class: 'card' }, h('h2', null, 'Sample data (for trying the app)'),
         h('p', { class: 'muted small' }, 'Load a fictional roster and randomly generated evaluations to see how the results look. Replace them with your real employee list when you are ready.'),
         h('div', { class: 'actions' }, demoBtn('Load sample employees and demo responses', 'all'), demoBtn('Load sample employees only (no responses)', 'employees'), demoBtn('Regenerate demo responses for current employees', 'responses'))),
@@ -461,15 +474,15 @@
         h('div', { class: 'actions' }, h('button', { class: 'secondary', onclick: async () => { if (!confirm('Restart the app now? It will be unavailable for a few seconds.')) return; try { await api('POST', '/api/admin/restart'); toast('Restarting... reload this page in a few seconds'); } catch (ex) { toast(ex.message, 'error'); } } }, 'Restart the app'))),
       h('div', { class: 'card' }, h('h2', null, 'Who sees what'),
         h('ul', { class: 'small' },
-          h('li', null, 'Answers are confidential: never shared with other employees, visible to the owner/administrator only.'),
-          isOwner() ? h('li', null, 'Each evaluation is stored with the survey, the colleague being evaluated, the answers and the author. You see it in the Results tab (row detail, "By evaluator" and the evaluations CSV).') : h('li', null, 'Each evaluation is stored with its author, but only the owner account sees who evaluated whom. This account sees averages, comments and reports.'),
+          h('li', null, 'Answers are confidential: never shared with other employees, visible to you, the owner/administrator.'),
+          h('li', null, 'Each evaluation is stored with the survey, the colleague being evaluated, the answers and the author. You see it in the Results tab (row detail, "By evaluator" and the evaluations CSV).'),
           h('li', null, 'Evaluations submitted before names were recorded (before 13 November 2026) have no author and can never be attributed.'),
-          isOwner() ? h('li', null, 'Other admin accounts (above) have every option, both surveys included, except who evaluated whom: no individual evaluations, no evaluator names, no notification bell and no personal access codes or links (a code would open a colleague’s survey).') : null,
+          h('li', null, 'Restricted admin accounts (above) see averages, reports and the employee list only: never who evaluated whom, never individual evaluations or personal links, and they cannot change anything.'),
           h('li', null, 'Employees only ever receive averages and comments in random order, and only once the minimum number of evaluations is reached. A personal report never shows who evaluated them.'))),
     );
   }
 
-  // Owner: other admin accounts (everything except who evaluated whom).
+  // Owner: restricted admin accounts (averages only).
   function managersCard() {
     const list = h('div', null, h('p', { class: 'muted small' }, 'Loading...'));
     const user = h('input', { type: 'text', autocomplete: 'off', placeholder: 'e.g. jonathan' });
@@ -481,7 +494,7 @@
           h('td', { style: 'text-align:right' }, h('button', { class: 'secondary small', style: 'padding:4px 8px', title: 'Issue a new one-time link on which this person chooses a password', onclick: () => issueLink(m.username) }, 'New link'), ' ',
             h('button', { class: 'secondary small', style: 'padding:4px 8px', onclick: () => { user.value = m.username; pass.value = ''; pass.focus(); toast('Enter a new password and click Save to reset it'); } }, 'Set password'), ' ',
             h('button', { class: 'danger small', style: 'padding:4px 8px', onclick: async () => { if (!confirm(`Remove the account ${m.username}? They will be logged out at once.`)) return; try { await api('DELETE', '/api/admin/managers/' + encodeURIComponent(m.username)); toast('Account removed'); load(); } catch (ex) { toast(ex.message, 'error'); } } }, 'Remove'))))))
-          : h('p', { class: 'muted small' }, 'No other admin account yet.'));
+          : h('p', { class: 'muted small' }, 'No restricted account yet.'));
       } catch (ex) { list.replaceChildren(h('p', { class: 'alert error' }, ex.message)); }
     };
     const linkBox = h('div', { style: 'display:none' });
@@ -496,8 +509,8 @@
       catch (ex) { toast(ex.message, 'error'); }
     };
     load();
-    return h('div', { class: 'card' }, h('h2', null, 'Other admin accounts'),
-      h('p', { class: 'muted small' }, 'These accounts log in on this same page and have every admin option for both surveys: results and ranking, reports, employees, emails, surveys and statements, settings. The only thing they never see is who evaluated whom: no individual evaluations, no evaluator names, no notification bell, and no personal access codes or links (the app still emails the links for them). Each person can change their own password.'),
+    return h('div', { class: 'card' }, h('h2', null, 'Restricted admin accounts (averages only)'),
+      h('p', { class: 'muted small' }, 'These accounts log in on this same page and see the Results (averages by department and by person), the individual reports and the employee list. They never see who evaluated whom, the individual evaluations, the personal links or the notification bell, and they cannot change anything. Each person can change their own password.'),
       list, linkBox,
       h('div', { class: 'row' }, h('div', { style: 'flex:1' }, h('label', null, 'Username'), user), h('div', { style: 'flex:1' }, h('label', null, 'Password (leave empty to send a setup link instead)'), pass)),
       h('div', { class: 'actions' }, h('button', { onclick: async () => {
