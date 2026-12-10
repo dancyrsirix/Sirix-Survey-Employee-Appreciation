@@ -564,7 +564,7 @@ test('a second admin account has every option except who evaluated whom', async 
   assert.equal(r.status, 200);
   assert.equal(r.json.replaced, false);
   r = await http('GET', '/api/admin/managers');
-  assert.deepEqual(r.json.managers, [{ username: 'jon', pending: false, access: 'full', surveys: null, linkExpires: null }]);
+  assert.deepEqual(r.json.managers, [{ username: 'jon', pending: false, linkExpires: null }]);
   assert.doesNotMatch(db.getSetting('admin_managers'), /manager-pass-1/);
 
   // The manager logs in on the same endpoint and gets the manager role.
@@ -645,48 +645,6 @@ test('a second admin account has every option except who evaluated whom', async 
   assert.equal((await http('DELETE', '/api/admin/managers/jon')).status, 404);
   assert.equal((await http('GET', '/api/admin/overview', null, { cookie: jon })).status, 401);
   assert.equal((await http('POST', '/api/admin/login', { username: 'jon', password: 'manager-pass-3' })).status, 401);
-});
-
-test('a results-only account limited to the operations survey sees that survey only and cannot change anything', async () => {
-  resetLimits();
-  let r = await http('POST', '/api/admin/managers', { username: 'yannick', password: 'yan-pass-1234', access: 'results', surveys: ['ops'] });
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.json.managers.find(m => m.username === 'yannick'), { username: 'yannick', pending: false, access: 'results', surveys: ['ops'], linkExpires: null });
-  assert.equal((await http('POST', '/api/admin/managers', { username: 'bad', password: 'bad-pass-1234', access: 'results', surveys: ['nope'] })).status, 400);
-  r = await http('POST', '/api/admin/login', { username: 'yannick', password: 'yan-pass-1234' });
-  assert.equal(r.status, 200);
-  const yan = r.headers.get('set-cookie').split(';')[0];
-  r = await http('GET', '/api/admin/status', null, { cookie: yan });
-  assert.deepEqual([r.json.role, r.json.access], ['manager', 'results']);
-  // Overview: only the ops survey and its members, no codes, no counts
-  r = await http('GET', '/api/admin/overview', null, { cookie: yan });
-  assert.equal(r.status, 200);
-  assert.deepEqual([r.json.access, r.json.surveys, r.json.groups.map(g => g.id)], ['results', ['ops'], ['ops']]);
-  assert.ok(r.json.employees.length > 0);
-  assert.ok(r.json.employees.every(e => e.groups.includes('ops') && e.code === undefined && e.evaluated === undefined));
-  // Results, ranking data and reports for ops; the staff survey does not exist for this account
-  r = await http('GET', '/api/admin/results/ops', null, { cookie: yan });
-  assert.equal(r.status, 200);
-  assert.ok(r.json.people.every(p => p.evaluations === undefined) && r.json.evaluators === undefined);
-  assert.equal((await http('GET', '/api/admin/results/ops.csv', null, { cookie: yan })).status, 200);
-  assert.equal((await http('GET', '/api/admin/reports/ops', null, { cookie: yan })).status, 200);
-  for (const p of ['/api/admin/results/staff', '/api/admin/results/staff.csv', '/api/admin/reports/staff']) assert.equal((await http('GET', p, null, { cookie: yan })).status, 404, p);
-  // Nothing can be changed
-  const refused = [
-    ['PUT', '/api/admin/settings', { minResponses: 1 }], ['PUT', '/api/admin/groups/ops', { status: 'closed' }],
-    ['POST', '/api/admin/employees', { name: 'X', department: 'Y' }], ['POST', '/api/admin/employees/import', { csv: '' }],
-    ['POST', '/api/admin/demo', { what: 'all' }], ['POST', '/api/admin/reset', { what: 'all' }], ['GET', '/api/admin/mail'],
-    ['POST', '/api/admin/mail/send', { kind: 'invite', filter: 'all' }], ['GET', '/api/admin/activity'], ['GET', '/api/admin/evaluations/ops.csv'], ['GET', '/api/admin/links.csv'],
-  ];
-  for (const [method, p, body] of refused) assert.equal((await http(method, p, body, { cookie: yan })).status, 403, method + ' ' + p);
-  assert.equal(db.getSetting('min_responses', '3'), '3');
-  // Own password still changeable; the owner can widen the access later without touching the password
-  assert.equal((await http('POST', '/api/admin/password', { current: 'yan-pass-1234', password: 'yan-pass-5678' }, { cookie: yan })).status, 200);
-  r = await http('POST', '/api/admin/managers', { username: 'yannick', access: 'full', surveys: null });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.managers.find(m => m.username === 'yannick').access, 'full');
-  assert.equal((await http('POST', '/api/admin/login', { username: 'yannick', password: 'yan-pass-5678' })).status, 200, 'password untouched by the access change');
-  assert.equal((await http('DELETE', '/api/admin/managers/yannick')).status, 200);
 });
 
 test('a restricted account can be created with a one-time setup link on which the person chooses the password', async () => {

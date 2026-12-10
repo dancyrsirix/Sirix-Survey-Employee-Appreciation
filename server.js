@@ -96,9 +96,7 @@ function ownerCredentials(username, password) {
 // Second admin accounts ("managers"): they log in on the same page and have every admin option (employees,
 // surveys, settings, emails, reports) except anything that says who evaluated whom: no individual evaluations
 // or evaluator names, no notification feed, no personal access codes (a code opens a colleague's survey and
-// shows which colleagues they have finished). Stored as [{ username, hash, access, surveys }] in the settings table:
-//   access  'full' (every admin option) or 'results' (results, ranking and reports only, nothing can be changed)
-//   surveys null (both surveys) or a list of survey ids the account is limited to, e.g. ['ops'] for a team lead.
+// shows which colleagues they have finished). Stored as [{ username, hash }] in the settings table.
 const MANAGER_USERNAME = /^[A-Za-z0-9._-]{1,40}$/;
 function listManagers() { try { return JSON.parse(db.getSetting('admin_managers', '[]')) || []; } catch { return []; } }
 function saveManagers(list) { db.setSetting('admin_managers', JSON.stringify(list)); }
@@ -133,10 +131,7 @@ function session(req) {
   const username = Buffer.from(user, 'base64url').toString();
   if (kind === 'admin') return { role: 'owner', username: username || ownerUsername() };
   // A manager's session dies as soon as the account is removed.
-  if (kind === 'manager') {
-    const m = listManagers().find(x => x.username === username);
-    if (m) return { role: 'manager', username, access: m.access === 'results' ? 'results' : 'full', surveys: Array.isArray(m.surveys) && m.surveys.length ? m.surveys : null };
-  }
+  if (kind === 'manager' && listManagers().some(m => m.username === username)) return { role: 'manager', username };
   return null;
 }
 function isAdmin(req) { return !!session(req); }
@@ -182,7 +177,7 @@ route('GET', /^\/api\/survey\/([A-Za-z0-9-]+)\/reports$/, (req, res, m) => {
 // Admin: auth
 route('GET', /^\/api\/admin\/status$/, (req, res) => {
   const s = session(req);
-  json(res, 200, { configured: adminConfigured(), loggedIn: !!s, role: s ? s.role : null, username: s ? s.username : null, access: s ? (s.role === 'owner' ? 'full' : s.access) : null });
+  json(res, 200, { configured: adminConfigured(), loggedIn: !!s, role: s ? s.role : null, username: s ? s.username : null });
 });
 route('POST', /^\/api\/admin\/setup$/, async (req, res) => {
   // First-run only: creates the admin account when none exists yet.
@@ -239,17 +234,6 @@ function admin(handler) {
     return handler(req, res, m);
   };
 }
-// Owner, or a second account with full access: everything that changes data.
-function full(handler) {
-  return (req, res, m) => {
-    const s = session(req);
-    if (!s) return json(res, 401, { error: 'Please log in.' });
-    if (s.role !== 'owner' && s.access !== 'full') return json(res, 403, { error: 'Not available.' });
-    return handler(req, res, m);
-  };
-}
-// Whether this account may see a survey (an account can be limited to one survey).
-function canSeeGroup(s, groupId) { return s.role === 'owner' || !s.surveys || s.surveys.includes(groupId); }
 // Owner only: what exposes access codes or shows who evaluated whom, plus managing the other admin accounts.
 function owner(handler) {
   return (req, res, m) => {
@@ -273,25 +257,15 @@ route('POST', /^\/api\/admin\/managers$/, owner(async (req, res) => {
   const username = String(body.username || '').trim();
   const password = String(body.password || '');
   if (!MANAGER_USERNAME.test(username)) return json(res, 400, { error: 'Username: 1 to 40 letters, digits, dots, dashes or underscores.' });
-  const access = body.access === undefined ? undefined : (body.access === 'results' ? 'results' : 'full');
-  let surveys;
-  if (body.surveys !== undefined) {
-    const valid = new Set(db.listGroups().map(g => g.id));
-    surveys = Array.isArray(body.surveys) ? body.surveys.map(String).filter(id => valid.has(id)) : [];
-    if (Array.isArray(body.surveys) && body.surveys.length && !surveys.length) return json(res, 400, { error: 'Unknown survey.' });
-    if (!surveys.length) surveys = null;
-  }
   if (username.toLowerCase() === ownerUsername().toLowerCase()) return json(res, 400, { error: 'This is the owner username.' });
   if (password && password.length < 8) return json(res, 400, { error: 'Password must be at least 8 characters.' });
   const list = listManagers();
   let m = list.find(x => x.username === username);
   const replaced = !!m;
-  if (!m) { m = { username, hash: null, access: 'full', surveys: null }; list.push(m); }
-  if (access !== undefined) m.access = access;
-  if (surveys !== undefined) m.surveys = surveys;
+  if (!m) { m = { username, hash: null }; list.push(m); }
   let setupLink = null;
   if (password) { m.hash = hashPassword(password); delete m.setupToken; delete m.setupExpires; }
-  else if (!replaced || body.link || (access === undefined && surveys === undefined)) {
+  else {
     m.setupToken = crypto.randomBytes(24).toString('base64url');
     m.setupExpires = Date.now() + SETUP_LINK_DAYS * 86400_000;
     setupLink = `${baseUrl(req)}/admin?setup=${m.setupToken}`;
@@ -299,7 +273,7 @@ route('POST', /^\/api\/admin\/managers$/, owner(async (req, res) => {
   saveManagers(list);
   json(res, 200, { ok: true, replaced, setupLink, setupExpires: m.setupExpires || null, managers: managerList() });
 }));
-function managerList() { return listManagers().map(m => ({ username: m.username, pending: !m.hash, access: m.access === 'results' ? 'results' : 'full', surveys: Array.isArray(m.surveys) && m.surveys.length ? m.surveys : null, linkExpires: m.setupToken && m.setupExpires > Date.now() ? new Date(m.setupExpires).toISOString() : null })); }
+function managerList() { return listManagers().map(m => ({ username: m.username, pending: !m.hash, linkExpires: m.setupToken && m.setupExpires > Date.now() ? new Date(m.setupExpires).toISOString() : null })); }
 // Public: the setup link. GET tells the page whose link it is; POST sets the password and logs the person in.
 function managerBySetupToken(token) {
   const m = listManagers().find(x => x.setupToken && safeEqual(x.setupToken, token));
@@ -339,20 +313,18 @@ route('GET', /^\/api\/admin\/overview$/, admin((req, res) => {
     // who did what beyond "has started" (needed to remind people who have not).
     const mailed = db.mailStatus();
     const started = new Map(db.participation().map(p => [p.id, p]));
-    const groups = db.listGroups().filter(g => canSeeGroup(s, g.id));
     return json(res, 200, {
-      role: 'manager', username: s.username, access: s.access, surveys: s.surveys, orgName: db.getSetting('org_name'),
+      role: 'manager', username: s.username, orgName: db.getSetting('org_name'),
       minResponses: parseInt(db.getSetting('min_responses', '3'), 10),
       baseUrl: baseUrl(req),
-      groups: groups.map(g => ({ ...g, questions: db.listQuestions(g.id) })),
-      employees: db.listEmployees().filter(e => !s.surveys || e.groups.some(gid => s.surveys.includes(gid)))
-        .map(({ code, ...e }) => ({ ...e, started: !!(started.get(e.id) || {}).started, inviteSentAt: mailed.get(`${e.id}:invite`) || null, reportSentAt: mailed.get(`${e.id}:report`) || null })),
+      groups: db.listGroups().map(g => ({ ...g, questions: db.listQuestions(g.id) })),
+      employees: db.listEmployees().map(({ code, ...e }) => ({ ...e, started: !!(started.get(e.id) || {}).started, inviteSentAt: mailed.get(`${e.id}:invite`) || null, reportSentAt: mailed.get(`${e.id}:report`) || null })),
     });
   }
   const started = new Map(db.participation().map(p => [p.id, p]));
   const mailed = db.mailStatus();
   json(res, 200, {
-    role: 'owner', username: s.username, access: 'full', surveys: null,
+    role: 'owner', username: s.username,
     orgName: db.getSetting('org_name'),
     minResponses: parseInt(db.getSetting('min_responses', '3'), 10),
     baseUrl: baseUrl(req),
@@ -366,7 +338,7 @@ route('GET', /^\/api\/admin\/activity$/, owner((req, res) => {
   json(res, 200, db.recentActivity(parseInt(url.searchParams.get('limit') || '30', 10), url.searchParams.get('since') || ''));
 }));
 route('GET', /^\/api\/admin\/results\/([a-z0-9_-]+)$/, admin((req, res, m) => {
-  const r = canSeeGroup(session(req), m[1]) ? db.results(m[1]) : null;
+  const r = db.results(m[1]);
   if (!r) return json(res, 404, { error: 'Unknown survey.' });
   if (session(req).role === 'manager') {
     // Averages only: strip the individual evaluations and their authors.
@@ -376,7 +348,7 @@ route('GET', /^\/api\/admin\/results\/([a-z0-9_-]+)$/, admin((req, res, m) => {
   json(res, 200, r);
 }));
 route('GET', /^\/api\/admin\/results\/([a-z0-9_-]+)\.csv$/, admin((req, res, m) => {
-  const r = canSeeGroup(session(req), m[1]) ? db.results(m[1]) : null;
+  const r = db.results(m[1]);
   if (!r) return json(res, 404, { error: 'Unknown survey.' });
   // One column per statement of the survey, then the statements of any other set used for some people (prefixed with that survey's name).
   const sets = Object.keys(r.questionSets).filter(id => id !== r.group.id);
@@ -419,10 +391,10 @@ route('GET', /^\/api\/admin\/evaluations\/([a-z0-9_-]+)\.csv$/, owner((req, res,
   send(res, 200, '\ufeff' + lines.join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="evaluations-${m[1]}.csv"` });
 }));
 route('GET', /^\/api\/admin\/reports\/([a-z0-9_-]+)$/, admin((req, res, m) => {
-  if (!db.getGroup(m[1]) || !canSeeGroup(session(req), m[1])) return json(res, 404, { error: 'Unknown survey.' });
+  if (!db.getGroup(m[1])) return json(res, 404, { error: 'Unknown survey.' });
   json(res, 200, { orgName: db.getSetting('org_name'), baseUrl: baseUrl(req), reports: db.allReports(m[1]) });
 }));
-route('POST', /^\/api\/admin\/groups\/([a-z0-9_-]+)\/questions\/restore$/, full((req, res, m) => {
+route('POST', /^\/api\/admin\/groups\/([a-z0-9_-]+)\/questions\/restore$/, admin((req, res, m) => {
   if (!db.getGroup(m[1])) return json(res, 404, { error: 'Unknown survey.' });
   json(res, 200, seed.restoreDefaultQuestions(m[1]));
 }));
@@ -439,12 +411,12 @@ function employeeView(req, e, formatted = false) {
   if (session(req).role !== 'owner') { const { code, ...rest } = e; return rest; }
   return formatted ? { ...e, code: db.formatCode(e.code) } : e;
 }
-route('POST', /^\/api\/admin\/employees$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/employees$/, admin(async (req, res) => {
   const body = await readJson(req);
   if (!body.name || !body.department) return json(res, 400, { error: 'Name and department are required.' });
   json(res, 200, employeeView(req, db.createEmployee({ name: String(body.name), department: String(body.department), role: String(body.role || ''), email: String(body.email || ''), groups: Array.isArray(body.groups) ? body.groups : [], question_set: String(body.question_set || '') })));
 }));
-route('POST', /^\/api\/admin\/employees\/import$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/employees\/import$/, admin(async (req, res) => {
   // Two formats, detected from the header row:
   //  - Simple list: Name, Department, Role, Email, Survey   (Survey = staff, ops or staff+ops; header row optional)
   //  - Directory export (Microsoft 365 / Entra / Excel): any column order, matched by header name: "Display name"
@@ -490,24 +462,24 @@ function isOperationsDepartment(department) {
   // Only the "Operators" department (the monitoring operators) takes the ops survey; "Operation(s)" is office staff.
   return /^\s*operators\b/i.test(department || '');
 }
-route('PUT', /^\/api\/admin\/employees\/([a-f0-9-]+)$/, full(async (req, res, m) => {
+route('PUT', /^\/api\/admin\/employees\/([a-f0-9-]+)$/, admin(async (req, res, m) => {
   const body = await readJson(req);
   if (session(req).role !== 'owner') delete body.names_consent; // attribution of old evaluations stays the owner's call
   const e = db.updateEmployee(m[1], body);
   if (!e) return json(res, 404, { error: 'Not found.' });
   json(res, 200, employeeView(req, e));
 }));
-route('DELETE', /^\/api\/admin\/employees\/([a-f0-9-]+)$/, full((req, res, m) => {
+route('DELETE', /^\/api\/admin\/employees\/([a-f0-9-]+)$/, admin((req, res, m) => {
   json(res, 200, { ok: db.deleteEmployee(m[1]) });
 }));
-route('POST', /^\/api\/admin\/employees\/([a-f0-9-]+)\/regenerate$/, full((req, res, m) => {
+route('POST', /^\/api\/admin\/employees\/([a-f0-9-]+)\/regenerate$/, admin((req, res, m) => {
   const e = db.regenerateCode(m[1]);
   if (!e) return json(res, 404, { error: 'Not found.' });
   json(res, 200, employeeView(req, e, true));
 }));
 
 // Admin: groups, questions, settings
-route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)$/, full(async (req, res, m) => {
+route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)$/, admin(async (req, res, m) => {
   const body = await readJson(req);
   const fields = {};
   if (typeof body.name === 'string' && body.name.trim()) fields.name = body.name.trim();
@@ -517,7 +489,7 @@ route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)$/, full(async (req, res, m) =
   if (!g) return json(res, 404, { error: 'Unknown survey.' });
   json(res, 200, g);
 }));
-route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)\/questions$/, full(async (req, res, m) => {
+route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)\/questions$/, admin(async (req, res, m) => {
   if (!db.getGroup(m[1])) return json(res, 404, { error: 'Unknown survey.' });
   const body = await readJson(req);
   const qs = (Array.isArray(body.questions) ? body.questions : [])
@@ -526,7 +498,7 @@ route('PUT', /^\/api\/admin\/groups\/([a-z0-9_-]+)\/questions$/, full(async (req
   if (!qs.length) return json(res, 400, { error: 'At least one question is required.' });
   json(res, 200, db.replaceQuestions(m[1], qs));
 }));
-route('PUT', /^\/api\/admin\/settings$/, full(async (req, res) => {
+route('PUT', /^\/api\/admin\/settings$/, admin(async (req, res) => {
   const body = await readJson(req);
   if (body.minResponses != null) {
     const n = parseInt(body.minResponses, 10);
@@ -536,7 +508,7 @@ route('PUT', /^\/api\/admin\/settings$/, full(async (req, res) => {
   if (typeof body.orgName === 'string' && body.orgName.trim()) db.setSetting('org_name', body.orgName.trim().slice(0, 100));
   json(res, 200, { ok: true });
 }));
-route('POST', /^\/api\/admin\/demo$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/demo$/, admin(async (req, res) => {
   const body = await readJson(req);
   if (body.what === 'employees') seed.loadSampleEmployees();
   else if (body.what === 'responses') seed.loadDemoResponses();
@@ -544,7 +516,7 @@ route('POST', /^\/api\/admin\/demo$/, full(async (req, res) => {
   else return json(res, 400, { error: 'Unknown demo action.' });
   json(res, 200, { ok: true });
 }));
-route('POST', /^\/api\/admin\/reset$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/reset$/, admin(async (req, res) => {
   const body = await readJson(req);
   if (body.what === 'responses') db.resetResponses();
   else if (body.what === 'all') db.resetAll();
@@ -553,7 +525,7 @@ route('POST', /^\/api\/admin\/reset$/, full(async (req, res) => {
 }));
 
 // Admin: email (personal links and report notices)
-route('GET', /^\/api\/admin\/mail$/, full((req, res) => {
+route('GET', /^\/api\/admin\/mail$/, admin((req, res) => {
   const counts = {};
   for (const kind of ['invite', 'report']) {
     counts[kind] = { all: 0, unsent: 0, notstarted: 0, blocked: null };
@@ -567,17 +539,17 @@ route('GET', /^\/api\/admin\/mail$/, full((req, res) => {
     counts, job: mail.jobStatus(), employees: employees.length, withEmail: employees.filter(e => mail.isEmail(e.email)).length,
   });
 }));
-route('PUT', /^\/api\/admin\/mail\/settings$/, full(async (req, res) => {
+route('PUT', /^\/api\/admin\/mail\/settings$/, admin(async (req, res) => {
   const body = await readJson(req);
   try { mail.saveSettings(body); } catch (e) { return json(res, 400, { error: e.message }); }
   json(res, 200, { ok: true, settings: mail.publicSettings() });
 }));
-route('PUT', /^\/api\/admin\/mail\/templates$/, full(async (req, res) => {
+route('PUT', /^\/api\/admin\/mail\/templates$/, admin(async (req, res) => {
   const body = await readJson(req);
   try { mail.saveTemplates(body); } catch (e) { return json(res, 400, { error: e.message }); }
   json(res, 200, { ok: true, templates: mail.templates() });
 }));
-route('POST', /^\/api\/admin\/mail\/test$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/mail\/test$/, admin(async (req, res) => {
   const body = await readJson(req);
   const to = String(body.to || '').trim();
   if (!mail.isEmail(to)) return json(res, 400, { error: 'Enter a valid email address for the test.' });
@@ -590,24 +562,24 @@ route('POST', /^\/api\/admin\/mail\/test$/, full(async (req, res) => {
   catch (e) { return json(res, 502, { error: e.message }); }
   json(res, 200, { ok: true });
 }));
-route('GET', /^\/api\/admin\/mail\/preview\/(invite|report)$/, full((req, res, m) => {
+route('GET', /^\/api\/admin\/mail\/preview\/(invite|report)$/, admin((req, res, m) => {
   // The HTML email as employees will see it, with sample values.
   const sample = { id: 'preview', name: 'Jane Doe', email: 'jane@example.com', code: 'TESTCODE42' };
   const vars = mail.varsFor(sample, baseUrl(req));
   const tpl = mail.templates()[m[1]];
   send(res, 200, mail.htmlEmail(m[1], mail.render(tpl.body, vars), vars), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
 }));
-route('POST', /^\/api\/admin\/mail\/send$/, full(async (req, res) => {
+route('POST', /^\/api\/admin\/mail\/send$/, admin(async (req, res) => {
   const body = await readJson(req);
   const kind = ['invite', 'report'].includes(body.kind) ? body.kind : null;
   if (!kind) return json(res, 400, { error: 'Unknown mailing.' });
   try { json(res, 200, mail.startJob(kind, mail.recipients(kind, body.filter, body.ids), baseUrl(req))); }
   catch (e) { json(res, 400, { error: e.message }); }
 }));
-route('GET', /^\/api\/admin\/mail\/status$/, full((req, res) => json(res, 200, mail.jobStatus())));
+route('GET', /^\/api\/admin\/mail\/status$/, admin((req, res) => json(res, 200, mail.jobStatus())));
 
 // Admin: restart the process (systemd restarts it within seconds; useful after a git pull without root access)
-route('POST', /^\/api\/admin\/restart$/, full((req, res) => {
+route('POST', /^\/api\/admin\/restart$/, admin((req, res) => {
   if (!process.env.ALLOW_RESTART) return json(res, 400, { error: 'Restart from the admin is disabled (set ALLOW_RESTART=1 in the service environment to enable it).' });
   json(res, 200, { ok: true });
   setTimeout(() => process.exit(0), 300);

@@ -2,9 +2,7 @@
   const app = document.getElementById('app');
   let ov = null;           // overview data
   let role = 'owner';      // 'owner' sees everything; 'manager' (second admin account) has every option except who evaluated whom
-  let access = 'full';     // 'results': results, ranking and reports only (an account limited to one survey, e.g. a team lead)
   const isOwner = () => role === 'owner';
-  const canChange = () => isOwner() || access === 'full';
   let tab = 'results';
   let resultsGroup = null; // selected group id
   let resultsDept = '';    // department filter
@@ -92,7 +90,6 @@
     ov = await api('GET', '/api/admin/overview');
     if (!resultsGroup || !ov.groups.find(g => g.id === resultsGroup)) resultsGroup = ov.groups[0] && ov.groups[0].id;
     role = ov.role === 'manager' ? 'manager' : 'owner';
-    access = ov.access === 'results' ? 'results' : 'full';
     document.getElementById('hdr-right').replaceChildren(h('span', { class: 'hdr-row' }, ov.orgName + ' · ', isOwner() ? h('span', { id: 'notif' }) : null, h('button', { class: 'link', style: 'color:#fff', onclick: async () => { stopNotifPoll(); await api('POST', '/api/admin/logout'); renderLogin(); } }, 'Log out')));
     if (isOwner()) startNotifPoll(); else stopNotifPoll();
   }
@@ -134,9 +131,7 @@
 
   // ---------- layout ----------
   function render() {
-    const tabs = canChange()
-      ? [['results', 'Results'], ['ranking', 'Ranking'], ['reports', 'Individual reports'], ['employees', isOwner() ? 'Employees & links' : 'Employees'], ['email', 'Email'], ['questions', 'Surveys & questions'], ['settings', 'Settings & demo data']]
-      : [['results', 'Results'], ['ranking', 'Ranking'], ['reports', 'Individual reports'], ['employees', 'Employees'], ['settings', 'Settings']];
+    const tabs = [['results', 'Results'], ['ranking', 'Ranking'], ['reports', 'Individual reports'], ['employees', isOwner() ? 'Employees & links' : 'Employees'], ['email', 'Email'], ['questions', 'Surveys & questions'], ['settings', 'Settings & demo data']];
     if (!tabs.some(([id]) => id === tab)) tab = 'results';
     stopMailPoll();
     app.replaceChildren(
@@ -145,7 +140,7 @@
     );
     ({ results: renderResults, ranking: renderRanking, reports: renderReports, employees: renderEmployees, email: renderEmail, questions: renderQuestions, settings: renderSettings })[tab]();
   }
-  const setTab = (...nodes) => document.getElementById('tab').replaceChildren(...nodes.flat(Infinity).filter(n => n != null && n !== false));
+  const setTab = (...nodes) => document.getElementById('tab').replaceChildren(...nodes);
 
   // ---------- results ----------
   async function renderResults() {
@@ -293,17 +288,6 @@
   function renderEmployees() {
     const groupName = id => (ov.groups.find(g => g.id === id) || {}).name || id;
     const groupShort = id => id === 'staff' ? 'Staff' : id === 'ops' ? 'Operations' : id;
-    if (!canChange()) {
-      return setTab(h('div', { class: 'card' }, h('h2', null, `Employees (${ov.employees.length})`),
-        h('p', { class: 'muted small' }, 'The people in the survey(s) this account covers. Ask the administrator for any change.'),
-        h('div', { class: 'table-wrap' }, h('table', null,
-          h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Department'), h('th', null, 'Surveys'), h('th', null, 'Participation'))),
-          h('tbody', null, ov.employees.map(e => h('tr', null,
-            h('td', null, h('b', null, e.name), h('div', { class: 'small muted' }, [e.role, e.email].filter(Boolean).join(' · '))),
-            h('td', null, e.department),
-            h('td', null, e.groups.map(g => h('span', { class: 'pill todo', style: 'margin-right:4px', title: groupName(g) }, groupShort(g)))),
-            h('td', null, h('span', { class: 'pill ' + (e.started ? 'done' : 'hidden') }, e.started ? 'started' : 'not yet')))))))));
-    }
     const rows = ov.employees.map(e => h('tr', null,
       h('td', null, h('b', null, e.name), h('div', { class: 'small muted' }, [e.role, e.email].filter(Boolean).join(' · '))),
       h('td', null, e.department),
@@ -418,14 +402,14 @@
       h('h2', null, 'Sending reports to employees'),
       h('p', null, 'Each employee gets a personal report: their average per category next to the department and company averages, a "point fort", a priority to work on, and the constructive comments received. A report exists only for people with at least ', h('b', null, r.minResponses), ' evaluations.'),
       h('p', null, 'Current status of this survey: ', h('span', { class: 'pill ' + (g.status === 'released' ? 'released' : g.status === 'closed' ? 'closed' : 'todo') }, g.status), ' · ', h('b', null, ready), ` of ${r.people.length} people have enough evaluations for a report.`),
-      !canChange() ? null : h('ol', { class: 'small' },
+      h('ol', { class: 'small' },
         h('li', null, 'When the evaluation period is over, close the survey (nobody can submit anymore). Review the comments below before releasing: they are shown to the person as written.'),
         h('li', null, h('b', null, 'Release the reports.'), ' Each employee then sees their own report (and nobody else’s) when they open their personal link, the same link they used to fill out the survey.'),
         h('li', null, 'Tell everyone the reports are available: the "Email" tab sends the notice to everyone who has a report. Or print the reports to PDF below and email them one by one.')),
       h('div', { class: 'actions' },
-        canChange() && g.status === 'open' ? h('button', { class: 'secondary', onclick: () => { if (confirm('Close the survey? Employees will no longer be able to submit.')) setStatus('closed'); } }, 'Close the survey') : null,
-        !canChange() ? null : g.status !== 'released' ? h('button', { class: 'accent', onclick: () => { if (confirm('Release the reports? Every employee with enough evaluations will be able to see their own report on their personal link.')) setStatus('released'); } }, 'Release reports to employees') : h('button', { class: 'secondary', onclick: () => setStatus('closed') }, 'Hide reports again'),
-        canChange() && g.status === 'released' ? h('button', { onclick: () => { tab = 'email'; render(); } }, 'Email employees that their report is ready') : null,
+        g.status === 'open' ? h('button', { class: 'secondary', onclick: () => { if (confirm('Close the survey? Employees will no longer be able to submit.')) setStatus('closed'); } }, 'Close the survey') : null,
+        g.status !== 'released' ? h('button', { class: 'accent', onclick: () => { if (confirm('Release the reports? Every employee with enough evaluations will be able to see their own report on their personal link.')) setStatus('released'); } }, 'Release reports to employees') : h('button', { class: 'secondary', onclick: () => setStatus('closed') }, 'Hide reports again'),
+        g.status === 'released' ? h('button', { onclick: () => { tab = 'email'; render(); } }, 'Email employees that their report is ready') : null,
         h('a', { class: 'btn', href: `/admin/reports?group=${g.id}`, target: '_blank', style: 'text-decoration:none' }, 'Open all reports (print / PDF)'),
         isOwner() ? h('a', { class: 'btn', href: '/api/admin/links.csv', style: 'text-decoration:none;background:#fff;color:#1a1a1a' }, 'Download links CSV') : null));
     const controls = h('div', { class: 'row' },
@@ -459,7 +443,6 @@
     const passwordCard = h('div', { class: 'card' }, h('h2', null, isOwner() ? 'Change admin password' : 'Change password'),
       h('label', null, 'Current password'), cur, h('label', null, 'New password (at least 8 characters)'), nw,
       h('div', { class: 'actions' }, h('button', { onclick: async () => { try { await api('POST', '/api/admin/password', { current: cur.value, password: nw.value }); toast('Password changed'); cur.value = nw.value = ''; } catch (ex) { toast(ex.message, 'error'); } } }, 'Change password')));
-    if (!canChange()) return setTab(passwordCard);
     setTab(
       h('div', { class: 'card' }, h('h2', null, 'Settings'),
         h('label', null, 'Organization name'), org,
@@ -491,19 +474,12 @@
     const list = h('div', null, h('p', { class: 'muted small' }, 'Loading...'));
     const user = h('input', { type: 'text', autocomplete: 'off', placeholder: 'e.g. jonathan' });
     const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'at least 8 characters' });
-    const accessSel = h('select', null,
-      h('option', { value: 'full' }, 'Every admin option, both surveys (except who evaluated whom)'),
-      h('option', { value: 'results:' }, 'Results only, both surveys (nothing can be changed)'),
-      ov.groups.map(g => h('option', { value: 'results:' + g.id }, 'Results only: ' + g.name)));
-    const accessBody = () => { const v = accessSel.value; return v === 'full' ? { access: 'full', surveys: null } : { access: 'results', surveys: v.slice(8) ? [v.slice(8)] : null }; };
-    const scopeLabel = m => m.access === 'results' ? 'results only' + (m.surveys ? ': ' + m.surveys.map(id => (ov.groups.find(g => g.id === id) || { name: id }).name).join(', ') : ', both surveys') : 'every option, both surveys';
     const load = async () => {
       try {
         const r = await api('GET', '/api/admin/managers');
-        ov.managers = r.managers.map(m => m.username);
-        list.replaceChildren(r.managers.length ? h('table', null, h('tbody', null, r.managers.map(m => h('tr', null, h('td', null, h('b', null, m.username), m.pending ? [' ', h('span', { class: 'pill closed', title: 'No password yet: the setup link has not been used' }, 'link not used yet')] : null, m.linkExpires ? h('div', { class: 'small muted' }, 'Setup link valid until ' + fmtDate(m.linkExpires)) : null, h('div', { class: 'small muted' }, scopeLabel(m))),
+        list.replaceChildren(r.managers.length ? h('table', null, h('tbody', null, r.managers.map(m => h('tr', null, h('td', null, h('b', null, m.username), m.pending ? [' ', h('span', { class: 'pill closed', title: 'No password yet: the setup link has not been used' }, 'link not used yet')] : null, m.linkExpires ? h('div', { class: 'small muted' }, 'Setup link valid until ' + fmtDate(m.linkExpires)) : null),
           h('td', { style: 'text-align:right' }, h('button', { class: 'secondary small', style: 'padding:4px 8px', title: 'Issue a new one-time link on which this person chooses a password', onclick: () => issueLink(m.username) }, 'New link'), ' ',
-            h('button', { class: 'secondary small', style: 'padding:4px 8px', onclick: () => { user.value = m.username; pass.value = ''; accessSel.value = m.access === 'results' ? 'results:' + (m.surveys ? m.surveys[0] : '') : 'full'; pass.focus(); toast('Enter a new password and click Save to reset it, or just change the access and click Save'); } }, 'Set password / access'), ' ',
+            h('button', { class: 'secondary small', style: 'padding:4px 8px', onclick: () => { user.value = m.username; pass.value = ''; pass.focus(); toast('Enter a new password and click Save to reset it'); } }, 'Set password'), ' ',
             h('button', { class: 'danger small', style: 'padding:4px 8px', onclick: async () => { if (!confirm(`Remove the account ${m.username}? They will be logged out at once.`)) return; try { await api('DELETE', '/api/admin/managers/' + encodeURIComponent(m.username)); toast('Account removed'); load(); } catch (ex) { toast(ex.message, 'error'); } } }, 'Remove'))))))
           : h('p', { class: 'muted small' }, 'No other admin account yet.'));
       } catch (ex) { list.replaceChildren(h('p', { class: 'alert error' }, ex.message)); }
@@ -516,19 +492,17 @@
         h('div', { class: 'row', style: 'margin-top:8px' }, inp, h('button', { class: 'secondary', onclick: () => { navigator.clipboard.writeText(r.setupLink); toast('Link copied'); } }, 'Copy'))));
     };
     const issueLink = async (username) => {
-      try { const r = await api('POST', '/api/admin/managers', { username, link: true, ...accessBody() }); showLink(username, r); toast(r.replaced ? 'New link issued' : 'Account created'); load(); }
+      try { const r = await api('POST', '/api/admin/managers', { username }); showLink(username, r); toast(r.replaced ? 'New link issued' : 'Account created'); load(); }
       catch (ex) { toast(ex.message, 'error'); }
     };
     load();
     return h('div', { class: 'card' }, h('h2', null, 'Other admin accounts'),
-      h('p', { class: 'muted small' }, 'These accounts log in on this same page. With every admin option they manage both surveys: results and ranking, reports, employees, emails, surveys and statements, settings. With results only they see the results, ranking, reports and employee list of the chosen survey (for instance the operations survey for a team lead) and cannot change anything. Whatever the access, they never see who evaluated whom: no individual evaluations, no evaluator names, no notification bell, and no personal access codes or links. Each person can change their own password.'),
+      h('p', { class: 'muted small' }, 'These accounts log in on this same page and have every admin option for both surveys: results and ranking, reports, employees, emails, surveys and statements, settings. The only thing they never see is who evaluated whom: no individual evaluations, no evaluator names, no notification bell, and no personal access codes or links (the app still emails the links for them). Each person can change their own password.'),
       list, linkBox,
       h('div', { class: 'row' }, h('div', { style: 'flex:1' }, h('label', null, 'Username'), user), h('div', { style: 'flex:1' }, h('label', null, 'Password (leave empty to send a setup link instead)'), pass)),
-      h('label', null, 'Access'), accessSel,
       h('div', { class: 'actions' }, h('button', { onclick: async () => {
-        const existing = (ov.managers || []).includes(user.value.trim());
-        if (!pass.value && !existing) return issueLink(user.value.trim());
-        try { const r = await api('POST', '/api/admin/managers', { username: user.value, password: pass.value, ...accessBody() }); toast(r.replaced ? (pass.value ? 'Password and access saved' : 'Access saved') : 'Account created'); user.value = pass.value = ''; load(); } catch (ex) { toast(ex.message, 'error'); }
+        if (!pass.value) return issueLink(user.value.trim());
+        try { const r = await api('POST', '/api/admin/managers', { username: user.value, password: pass.value }); toast(r.replaced ? 'Password set' : 'Account created'); user.value = pass.value = ''; load(); } catch (ex) { toast(ex.message, 'error'); }
       } }, 'Save account'), h('button', { class: 'secondary', title: 'Creates the account and gives you a one-time link on which the person chooses their own password', onclick: () => issueLink(user.value.trim()) }, 'Create with a setup link')));
   }
 
